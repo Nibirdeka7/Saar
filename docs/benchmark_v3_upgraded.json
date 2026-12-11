@@ -1,0 +1,124 @@
+{
+  "summary": {
+    "total_cases": 10,
+    "recall_at_5_pct": 37.5,
+    "mrr": 0.2917,
+    "fact_recall_pct": 100.0,
+    "faithfulness_pct": 32.5,
+    "refusal_accuracy_pct": 100.0,
+    "p50_latency_ms": 24441.1,
+    "p95_latency_ms": 25310.1
+  },
+  "records": [
+    {
+      "id": "kw-1",
+      "category": "exact_keyword",
+      "latency_ms": 24464.6,
+      "hit_rank": 3,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.7,
+      "refused_correctly": null,
+      "num_sources": 5,
+      "answer_preview": "Under the Information Security & Access Control policy (Policy ID: SEC-402), the rules for production AWS sessions are as follows:\n\n1. All production AWS enviro"
+    },
+    {
+      "id": "kw-2",
+      "category": "exact_keyword",
+      "latency_ms": 17940.0,
+      "hit_rank": null,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.0,
+      "refused_correctly": null,
+      "num_sources": 5,
+      "answer_preview": "Customer audit logs are retained in immutable S3 Object Lock storage for 7 years (2,555 days) in compliance with SOC 2 Type II controls [2][3]."
+    },
+    {
+      "id": "kw-3",
+      "category": "exact_keyword",
+      "latency_ms": 24417.6,
+      "hit_rank": null,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.0,
+      "refused_correctly": null,
+      "num_sources": 4,
+      "answer_preview": "The exact cap for home-office equipment stipends in Policy FIN-209 is INR 18,500 per fiscal year. This amount requires manager approval via the expense portal w"
+    },
+    {
+      "id": "sem-1",
+      "category": "semantic",
+      "latency_ms": 24669.6,
+      "hit_rank": 1,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.9,
+      "refused_correctly": null,
+      "num_sources": 5,
+      "answer_preview": "According to the Annual & Parental Leave Policy (Policy ID: HR-104) from the NovaCore Technologies Employee Handbook & Security Policy (v4.2), unused PTO up to "
+    },
+    {
+      "id": "sem-2",
+      "category": "semantic",
+      "latency_ms": 23687.0,
+      "hit_rank": null,
+      "keyword_recall": 1.0,
+      "faithfulness": 1.0,
+      "refused_correctly": null,
+      "num_sources": 5,
+      "answer_preview": "You must report a suspected stolen password or phishing email to `secops@novacore.internal` within 30 minutes of discovery [1][2][3]. \n\nSupporting passages:\n[1]"
+    },
+    {
+      "id": "sem-3",
+      "category": "semantic",
+      "latency_ms": 25310.1,
+      "hit_rank": 1,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.0,
+      "refused_correctly": null,
+      "num_sources": 4,
+      "answer_preview": "According to the provided evidence, the screen lock timeout for company laptops is set to auto-lock after 5 minutes of inactivity, and they must enforce full-di"
+    },
+    {
+      "id": "fu-1",
+      "category": "multi_turn",
+      "latency_ms": 24546.8,
+      "hit_rank": null,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.0,
+      "refused_correctly": null,
+      "num_sources": 4,
+      "answer_preview": "Based on the provided evidence, contractors and interns are not eligible for paid parental leave under HR-104 [1][2]. \n\nHere are the relevant passages:\n[1] \"Con"
+    },
+    {
+      "id": "fu-2",
+      "category": "multi_turn",
+      "latency_ms": 24107.2,
+      "hit_rank": null,
+      "keyword_recall": 1.0,
+      "faithfulness": 0.0,
+      "refused_correctly": null,
+      "num_sources": 4,
+      "answer_preview": "The daily food allowance for domestic travel is INR 1,800 per day [1]. \n\nSupporting passage:\n[1] Domestic flight bookings must be economy class and booked at le"
+    },
+    {
+      "id": "unans-1",
+      "category": "unanswerable",
+      "latency_ms": 25546.3,
+      "hit_rank": null,
+      "keyword_recall": null,
+      "faithfulness": null,
+      "refused_correctly": true,
+      "num_sources": 5,
+      "answer_preview": "I cannot find an authorized answer regarding NovaCore's stock ticker symbol and Q4 revenue in the provided evidence. The evidence only includes sections from th"
+    },
+    {
+      "id": "unans-2",
+      "category": "unanswerable",
+      "latency_ms": 17451.7,
+      "hit_rank": null,
+      "keyword_recall": null,
+      "faithfulness": null,
+      "refused_correctly": true,
+      "num_sources": 3,
+      "answer_preview": "I cannot find an authorized answer to your question about the Wi-Fi password for the Bengaluru office. The provided evidence does not contain any information re"
+    }
+  ]
+}

@@ -6,7 +6,6 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Optional
 from fastapi import Request, Header, HTTPException, status
 from app.config import settings
@@ -23,6 +22,7 @@ class Principal:
     admin: bool = False
     email: str = ""
     user_id: str = ""
+    project_id: str = "default"
 
 
 def hash_password(password: str) -> str:
@@ -127,8 +127,12 @@ def decode_access_token(token: str) -> dict:
         ) from exc
 
 
-def get_current_user(request: Request, authorization: Optional[str] = Header(None)) -> Principal:
-    """FastAPI dependency to extract and authenticate the current user."""
+def get_current_user(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    x_project_id: Optional[str] = Header(None, alias="X-Project-Id"),
+) -> Principal:
+    """FastAPI dependency to extract and authenticate the current user with project scoping."""
     token = None
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
@@ -149,6 +153,14 @@ def get_current_user(request: Request, authorization: Optional[str] = Header(Non
     is_admin = bool(claims.get("admin", False))
     user_id = str(claims.get("uid", ""))
 
+    # Resolve project_id from header, query param, or token claim
+    project_id = (
+        (x_project_id or "").strip()
+        or (request.query_params.get("project_id") or "").strip()
+        or str(claims.get("project_id", "default")).strip()
+        or "default"
+    )
+
     return Principal(
         subject=email,
         tenant=tenant,
@@ -156,6 +168,7 @@ def get_current_user(request: Request, authorization: Optional[str] = Header(Non
         admin=is_admin,
         email=email,
         user_id=user_id,
+        project_id=project_id,
     )
 
 

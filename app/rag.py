@@ -1,12 +1,14 @@
+import asyncio
 import math
 import re
 from collections import Counter
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import boto3
-from app.aws import answer as bedrock_chat, embed, client as aws_client
+from app.aws import answer as bedrock_chat, client as aws_client, embed
 from app.config import settings
 from app.db import connection
+from app.neo4j_db import query_graph_context
 from app.vector import search as pinecone_search
 
 STOP_WORDS = {
@@ -27,7 +29,7 @@ def tokenize(text: str) -> List[str]:
 # 1. Contextual Query Rewriting + Multi-Query Expansion
 def rewrite_queries(question: str, history: List[Dict]) -> List[str]:
     cfg = settings()
-    recent = history[-(cfg.memory_turns * 2):]
+    recent = history[-(cfg.memory_turns * 2) :]
     hist_str = "\n".join(
         f"{m['role'].capitalize()}: {m['content'][:250]}" for m in recent
     )
@@ -51,18 +53,78 @@ def rewrite_queries(question: str, history: List[Dict]) -> List[str]:
     return variants[:3]
 
 
-# 2. Tenant-Scoped Okapi BM25 Keyword Search over PostgreSQL Parent Chunks
-def bm25_search_db(tenant_id: str, query: str, top_k: int) -> List[Dict]:
+# 2a. Native Postgres pgvector Dense Search (Tenant + Project + RBAC Scoped)
+def pgvector_search_db(
+    tenant_id: str,
+    project_id: str,
+    query_vec: List[float],
+    groups: Tuple[str, ...],
+    owner_sub: str,
+    top_k: int,
+) -> List[Dict]:
+    if not query_vec:
+        return []
+    vec_literal = "[" + ",".join(f"{x:.8f}" for x in query_vec) + "]"
+    try:
+        with connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT chunk_id, parent_id, document_id, title, page_number, section, content,
+                       1 - (embedding <=> %s::vector) AS score
+                FROM child_chunks
+                WHERE tenant_id = %s
+                  AND (project_id = %s OR project_id = 'default')
+                  AND (owner_sub = %s OR allowed_groups && %s::text[])
+                  AND embedding IS NOT NULL
+                ORDER BY embedding <=> %s::vector
+                LIMIT %s
+                """,
+                (vec_literal, tenant_id, project_id, owner_sub, list(groups), vec_literal, top_k),
+            ).fetchall()
+    except Exception:
+        return []
+
+    results = []
+    for r in rows:
+        results.append({
+            "id": r["chunk_id"],
+            "score": float(r["score"] or 0.0),
+            "metadata": {
+                "parent_id": r["parent_id"],
+                "document_id": r["document_id"],
+                "title": r["title"],
+                "page": r["page_number"],
+                "section": r["section"],
+                "text": r["content"],
+            },
+        })
+    return results
+
+
+# 2b. Tenant- & Project-Scoped Okapi BM25 Keyword Search over PostgreSQL Parent Chunks
+def bm25_search_db(
+    tenant_id: str,
+    query: str,
+    top_k: int,
+    project_id: Optional[str] = None,
+) -> List[Dict]:
     q_tokens = tokenize(query)
     if not q_tokens:
         return []
 
     with connection() as conn:
-        rows = conn.execute(
-            "SELECT parent_id, document_id, title, page_number, section, content "
-            "FROM parent_chunks WHERE tenant_id = %s",
-            (tenant_id,),
-        ).fetchall()
+        if project_id and project_id != "default":
+            rows = conn.execute(
+                "SELECT parent_id, document_id, title, page_number, section, content "
+                "FROM parent_chunks WHERE tenant_id = %s AND (project_id = %s OR project_id = 'default')",
+                (tenant_id, project_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT parent_id, document_id, title, page_number, section, content "
+                "FROM parent_chunks WHERE tenant_id = %s",
+                (tenant_id,),
+            ).fetchall()
 
     if not rows:
         return []
@@ -72,7 +134,7 @@ def bm25_search_db(tenant_id: str, query: str, top_k: int) -> List[Dict]:
         if isinstance(r, dict):
             parsed_rows.append((
                 r["parent_id"], r["document_id"], r["title"],
-                r["page_number"], r["section"], r["content"]
+                r["page_number"], r["section"], r["content"],
             ))
         else:
             parsed_rows.append(tuple(r))
@@ -120,23 +182,52 @@ def bm25_search_db(tenant_id: str, query: str, top_k: int) -> List[Dict]:
     ]
 
 
-# 3. Hybrid Dense + Sparse Reciprocal Rank Fusion (RRF) + Parent Context Recovery
+def _run_graph_query(tenant: str, project_id: str, query: str, groups: Tuple[str, ...], subject: str) -> List[str]:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(query_graph_context(tenant, project_id, query, groups, subject))
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, query_graph_context(tenant, project_id, query, groups, subject)).result()
+
+
+# 3. Hybrid Dense (pgvector + Pinecone) + Sparse (BM25) RRF + Parent & Graph Context Recovery
 def hybrid_retrieve_and_recover(principal, queries: List[str]) -> List[Dict]:
     cfg = settings()
     rrf_k = 60
     rrf_scores: Dict[str, float] = {}
     hit_map: Dict[str, Dict] = {}
+    project_id = getattr(principal, "project_id", "default") or "default"
 
     for q in queries:
-        vec_hits = pinecone_search(
-            principal.tenant, embed(q), principal.groups, principal.subject, limit=cfg.vector_top_k
+        q_vec = embed(q)
+
+        # Dense 1: Native Postgres pgvector
+        pg_hits = pgvector_search_db(
+            principal.tenant, project_id, q_vec, principal.groups, principal.subject, cfg.vector_top_k
         )
-        for rank, h in enumerate(vec_hits[:cfg.vector_top_k]):
+        for rank, h in enumerate(pg_hits):
             pid = h["metadata"].get("parent_id") or h["id"]
             rrf_scores[pid] = rrf_scores.get(pid, 0.0) + 1.0 / (rrf_k + rank)
             hit_map[pid] = h
 
-        kw_hits = bm25_search_db(principal.tenant, q, cfg.bm25_top_k)
+        # Dense 2: Pinecone (if configured)
+        if cfg.pinecone_api_key.strip():
+            try:
+                vec_hits = pinecone_search(
+                    principal.tenant, q_vec, principal.groups, principal.subject, limit=cfg.vector_top_k
+                )
+                for rank, h in enumerate(vec_hits[: cfg.vector_top_k]):
+                    pid = h["metadata"].get("parent_id") or h["id"]
+                    rrf_scores[pid] = rrf_scores.get(pid, 0.0) + 1.0 / (rrf_k + rank)
+                    if pid not in hit_map:
+                        hit_map[pid] = h
+            except Exception:
+                pass
+
+        # Sparse: Tenant- & Project-scoped Okapi BM25
+        kw_hits = bm25_search_db(principal.tenant, q, cfg.bm25_top_k, project_id=project_id)
         for rank, h in enumerate(kw_hits):
             pid = h["metadata"]["parent_id"]
             rrf_scores[pid] = rrf_scores.get(pid, 0.0) + 1.0 / (rrf_k + rank)
@@ -145,7 +236,7 @@ def hybrid_retrieve_and_recover(principal, queries: List[str]) -> List[Dict]:
 
     top_pids = sorted(
         rrf_scores, key=lambda pid: rrf_scores[pid], reverse=True
-    )[:cfg.hybrid_top_k]
+    )[: cfg.hybrid_top_k]
     if not top_pids:
         return []
 
@@ -222,7 +313,7 @@ def rerank_passages(question: str, passages: List[Dict]) -> List[Dict]:
             rrf_bonus = min(p.get("rrf_score", 0.0) * 5.0, 0.25)
             p["score"] = round(min(overlap + rrf_bonus, 1.0), 4)
         passages.sort(key=lambda x: x["score"], reverse=True)
-        return passages[:cfg.rerank_top_n]
+        return passages[: cfg.rerank_top_n]
 
 
 # 5. Threshold Filtering & Context Character Budgeting
@@ -254,7 +345,6 @@ def refine_passages(passages: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
     return selected, sources
 
 
-def chat(p, question: str, history=None):
+def chat(p, question: str, history=None, use_reasoning: bool = False, enable_web_search: bool = False):
     from app.graph import chat as _chat
-    return _chat(p, question, history=history)
-
+    return _chat(p, question, history=history, use_reasoning=use_reasoning, enable_web_search=enable_web_search)

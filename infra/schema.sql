@@ -1,3 +1,5 @@
+CREATE EXTENSION IF NOT EXISTS vector;
+
 CREATE TABLE IF NOT EXISTS users (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  email text UNIQUE NOT NULL,
@@ -16,7 +18,11 @@ CREATE TABLE IF NOT EXISTS documents (
  current_version integer NOT NULL DEFAULT 1, created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default';
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_type text NOT NULL DEFAULT 'document';
+
 CREATE INDEX IF NOT EXISTS documents_acl_idx ON documents(tenant_id,status);
+CREATE INDEX IF NOT EXISTS documents_project_idx ON documents(tenant_id,project_id,status);
 
 CREATE TABLE IF NOT EXISTS feedback (
  id bigserial PRIMARY KEY, tenant_id text NOT NULL, actor text NOT NULL,
@@ -39,7 +45,7 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 CREATE INDEX IF NOT EXISTS approvals_tenant_idx ON approvals(tenant_id,status);
 
--- Persistent short-term conversation memory (Aurora, no local database).
+-- Persistent short-term conversation memory (Aurora/Neon, no local database).
 CREATE TABLE IF NOT EXISTS chat_messages (
  id bigserial PRIMARY KEY,
  tenant_id text NOT NULL,
@@ -49,12 +55,16 @@ CREATE TABLE IF NOT EXISTS chat_messages (
  created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default';
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS thinking text NOT NULL DEFAULT '';
+
 CREATE INDEX IF NOT EXISTS chat_messages_session_idx ON chat_messages(tenant_id,conversation_id,id DESC);
 
 CREATE TABLE IF NOT EXISTS parent_chunks (
     parent_id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT 'default',
     title TEXT NOT NULL,
     page_number INT NOT NULL DEFAULT 1,
     section TEXT NOT NULL DEFAULT '',
@@ -62,5 +72,29 @@ CREATE TABLE IF NOT EXISTS parent_chunks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE parent_chunks ADD COLUMN IF NOT EXISTS project_id TEXT NOT NULL DEFAULT 'default';
+
 CREATE INDEX IF NOT EXISTS idx_parent_chunks_tenant ON parent_chunks (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_parent_chunks_project ON parent_chunks (tenant_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_parent_chunks_doc ON parent_chunks (document_id);
+
+-- pgvector Child Chunks for native Postgres dense vector search
+CREATE TABLE IF NOT EXISTS child_chunks (
+    chunk_id TEXT PRIMARY KEY,
+    parent_id TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT 'default',
+    owner_sub TEXT NOT NULL DEFAULT '',
+    allowed_groups TEXT[] NOT NULL DEFAULT ARRAY['workspace'],
+    title TEXT NOT NULL,
+    page_number INT NOT NULL DEFAULT 1,
+    section TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    embedding vector(1024),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_child_chunks_tenant_proj ON child_chunks (tenant_id, project_id);
+CREATE INDEX IF NOT EXISTS idx_child_chunks_doc ON child_chunks (document_id);
+CREATE INDEX IF NOT EXISTS idx_child_chunks_embedding ON child_chunks USING hnsw (embedding vector_cosine_ops);
