@@ -6,8 +6,10 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
+from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.api.projects import router as projects_router
+from app.api.reports import router as reports_router
 from app.auth import (
     principal,
     Principal,
@@ -53,6 +55,8 @@ templates = Jinja2Templates(directory=BASE / 'templates')
 
 app.include_router(projects_router)
 app.include_router(documents_router)
+app.include_router(chat_router)
+app.include_router(reports_router)
 
 
 class Upload(BaseModel):
@@ -216,70 +220,6 @@ async def knowledge_graph(
     proj = (project_id or p.project_id or 'default').strip()
     graph_data = await get_project_visual_graph(p.tenant, proj, p.groups, p.subject, document_id=document_id)
     return {'project_id': proj, **graph_data}
-
-
-@app.post('/api/chat')
-async def ask(body: Ask, p: Principal = Depends(principal)):
-    import anyio
-
-    reason = classify_input(body.question)
-    if reason:
-        with connection() as conn:
-            audit(conn, p.subject, p.tenant,
-                  'guardrail_input_blocked', {'reason': reason})
-        raise HTTPException(
-            400, f'Input guardrail blocked this request ({reason}).')
-
-    proj = (body.project_id or p.project_id or 'default').strip()
-    effective_p = Principal(
-        subject=p.subject,
-        tenant=p.tenant,
-        groups=p.groups,
-        admin=p.admin,
-        email=p.email,
-        user_id=p.user_id,
-        project_id=proj,
-    )
-
-    if settings().hitl_enabled and any(x in body.question.lower() for x in ('delete', 'export', 'send to', 'update policy')):
-        with connection() as conn:
-            row = conn.execute('INSERT INTO approvals(tenant_id,requester,question,status) VALUES (%s,%s,%s,%s) RETURNING id',
-                               (p.tenant, p.subject, body.question, 'pending')).fetchone()
-            audit(conn, p.subject, p.tenant,
-                  'approval_requested', {'id': str(row['id'])})
-        return {
-            'answer': 'This request requires administrator approval before any action. Open the Approvals tab to review it.',
-            'sources': [],
-            'thinking': '',
-            'graph_context': [],
-            'status': 'pending_approval',
-            'approval_id': str(row['id']),
-        }
-
-    conversation_id = body.conversation_id or uuid.uuid4()
-    prior = history(p.tenant, conversation_id, project_id=proj)
-    result = await anyio.to_thread.run_sync(
-        lambda: chat(
-            effective_p,
-            body.question,
-            prior,
-            use_reasoning=body.use_reasoning,
-            enable_web_search=body.enable_web_search,
-        )
-    )
-    save_turn(p.tenant, conversation_id, body.question, result['answer'], project_id=proj, thinking=result.get('thinking', ''))
-    await append_chat_message(p.tenant, proj, str(conversation_id), 'user', body.question)
-    await append_chat_message(
-        p.tenant, proj, str(conversation_id), 'assistant', result['answer'],
-        thinking=result.get('thinking', ''), sources=result.get('sources', []),
-    )
-    if result.get('answer') == 'The response was blocked by the sensitive-data output guardrail.':
-        with connection() as conn:
-            audit(conn, p.subject, p.tenant, 'guardrail_output_blocked',
-                  {'conversation_id': str(conversation_id)})
-        result['status'] = 'guardrail_blocked'
-        result['sources'] = []
-    return {**result, 'conversation_id': str(conversation_id), 'project_id': proj}
 
 
 @app.get('/api/agent/sessions')

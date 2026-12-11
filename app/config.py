@@ -94,10 +94,24 @@ class Settings(BaseSettings):
     # External Agents / Web Search / Tracing
     exa_api_key: str = ''
     tavily_api_key: str = ''
-    simula_api_key: str = ''
-    simula_api_url: str = ''
+    sai_api_key: str = Field(
+        default='',
+        validation_alias=AliasChoices('SAI_API_KEY', 'SIMULA_API_KEY'),
+    )
+    sai_api_url: str = Field(
+        default='https://api.simular.ai',
+        validation_alias=AliasChoices('SAI_API_URL', 'SIMULA_API_URL'),
+    )
     langchain_tracing_v2: str = 'false'
     langchain_api_key: str = ''
+
+    @property
+    def simula_api_key(self) -> str:
+        return self.sai_api_key
+
+    @property
+    def simula_api_url(self) -> str:
+        return self.sai_api_url
 
     # RAG v2/v3 Retrieval & Context Budgeting
     parent_chunk_size: int = 1800

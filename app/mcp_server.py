@@ -5,7 +5,7 @@ Run natively:
 """
 from __future__ import annotations
 
-from fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP
 
 from app.auth import Principal
 from app.mongo import get_document_artifact, list_projects as mongo_list_projects

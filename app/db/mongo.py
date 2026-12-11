@@ -371,6 +371,50 @@ async def get_document_artifact(document_id: str, tenant_id: str) -> Optional[Di
     return await db.documents.find_one({"document_id": document_id, "tenant_id": tenant_id}, {"_id": 0})
 
 
+async def update_document_report_field(
+    document_id: str,
+    tenant_id: str,
+    project_id: str,
+    field_name: str,
+    value: Any,
+) -> None:
+    """Cache an individual report artifact (`summary`, `study_guide`, or `visual_graph`) in MongoDB."""
+    db = get_mongo_db()
+    if db is None:
+        for d in _MEM["documents"]:
+            if d["document_id"] == document_id and d["tenant_id"] == tenant_id:
+                d[field_name] = value
+                d["updated_at"] = _now_iso()
+                return
+        _MEM["documents"].append({
+            "document_id": document_id,
+            "tenant_id": tenant_id,
+            "project_id": project_id,
+            "title": document_id,
+            "file_type": "document",
+            "status": "completed",
+            field_name: value,
+            "updated_at": _now_iso(),
+        })
+        return
+
+    await db.documents.update_one(
+        {"document_id": document_id, "tenant_id": tenant_id},
+        {
+            "$set": {field_name: value, "updated_at": _now_iso()},
+            "$setOnInsert": {
+                "document_id": document_id,
+                "tenant_id": tenant_id,
+                "project_id": project_id,
+                "title": document_id,
+                "file_type": "document",
+                "status": "completed",
+            },
+        },
+        upsert=True,
+    )
+
+
 # --- Chat History ---
 
 async def append_chat_message(
@@ -381,8 +425,13 @@ async def append_chat_message(
     content: str,
     thinking: str = "",
     sources: Optional[List[Dict[str, Any]]] = None,
+    agent_used: str = "",
+    reflection_mode: str = "none",
+    message_id: Optional[str] = None,
 ) -> Dict[str, Any]:
+    mid = message_id or str(uuid.uuid4())
     entry = {
+        "message_id": mid,
         "tenant_id": tenant_id,
         "project_id": project_id,
         "conversation_id": conversation_id,
@@ -390,6 +439,8 @@ async def append_chat_message(
         "content": content,
         "thinking": thinking,
         "sources": sources or [],
+        "agent_used": agent_used,
+        "reflection_mode": reflection_mode,
         "created_at": _now_iso(),
     }
     db = get_mongo_db()
@@ -403,7 +454,7 @@ async def append_chat_message(
 async def get_chat_history(
     tenant_id: str,
     project_id: str,
-    conversation_id: str,
+    conversation_id: Optional[str] = None,
     limit: int = 50,
 ) -> List[Dict[str, Any]]:
     db = get_mongo_db()
@@ -412,13 +463,13 @@ async def get_chat_history(
             m for m in _MEM["chat_history"]
             if m["tenant_id"] == tenant_id
             and m["project_id"] == project_id
-            and m["conversation_id"] == conversation_id
+            and (conversation_id is None or m["conversation_id"] == conversation_id)
         ]
         return rows[-limit:]
-    cursor = db.chat_history.find(
-        {"tenant_id": tenant_id, "project_id": project_id, "conversation_id": conversation_id},
-        {"_id": 0},
-    ).sort("created_at", 1).limit(limit)
+    query: Dict[str, Any] = {"tenant_id": tenant_id, "project_id": project_id}
+    if conversation_id is not None:
+        query["conversation_id"] = conversation_id
+    cursor = db.chat_history.find(query, {"_id": 0}).sort("created_at", 1).limit(limit)
     return await cursor.to_list(length=limit)
 
 
