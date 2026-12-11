@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,36 +14,90 @@ class Settings(BaseSettings):
     local_upload_dir: str = 'data/uploads'
     max_upload_bytes: int = 10485760
 
-    # AWS Bedrock Models (v3 Tiered Routing)
+    # AWS Bedrock 4-Tier Models
+    bedrock_decision_model: str = Field(
+        default='amazon.nova-lite-v1:0',
+        validation_alias=AliasChoices('BEDROCK_DECISION_MODEL', 'DECISION_MODEL'),
+    )
+    bedrock_cheap_model: str = Field(
+        default='us.anthropic.claude-haiku-4-5-20251001-v1:0',
+        validation_alias=AliasChoices('BEDROCK_CHEAP_MODEL', 'CHEAP_MODEL'),
+    )
+    bedrock_complex_model: str = Field(
+        default='us.anthropic.claude-sonnet-4-6',
+        validation_alias=AliasChoices('BEDROCK_COMPLEX_MODEL', 'COMPLEX_MODEL'),
+    )
+    bedrock_reasoning_model: str = Field(
+        default='us.anthropic.claude-sonnet-4-6',
+        validation_alias=AliasChoices('BEDROCK_REASONING_MODEL', 'REASONING_MODEL'),
+    )
+    bedrock_vision_model: str = Field(
+        default='us.anthropic.claude-sonnet-4-6',
+        validation_alias=AliasChoices('BEDROCK_VISION_MODEL', 'VISION_MODEL'),
+    )
     bedrock_embed_model: str = 'amazon.titan-embed-text-v2:0'
     bedrock_chat_model: str = 'amazon.nova-lite-v1:0'
-    decision_model: str = 'amazon.nova-lite-v1:0'
-    cheap_model: str = 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
-    complex_model: str = 'us.anthropic.claude-sonnet-4-6'
-    vision_model: str = 'us.anthropic.claude-sonnet-4-6'
-    reasoning_model: str = 'us.anthropic.claude-sonnet-4-6'
-    reasoning_budget_tokens: int = 2048
     bedrock_rerank_model: str = 'cohere.rerank-v3-5:0'
+    reasoning_budget_tokens: int = 2048
     embed_dim: int = 1024
+
+    # Backward-compatible attribute properties
+    @property
+    def decision_model(self) -> str:
+        return self.bedrock_decision_model
+
+    @property
+    def cheap_model(self) -> str:
+        return self.bedrock_cheap_model
+
+    @property
+    def complex_model(self) -> str:
+        return self.bedrock_complex_model
+
+    @property
+    def vision_model(self) -> str:
+        return self.bedrock_vision_model
+
+    @property
+    def reasoning_model(self) -> str:
+        return self.bedrock_reasoning_model
 
     # Databases: Neon Postgres (pgvector + Procrastinate), MongoDB Atlas, Neo4j AuraDB
     database_url: str = ''
     mongodb_uri: str = ''
-    mongodb_db: str = 'saar_v3'
+    mongodb_db_name: str = Field(
+        default='saar_v3',
+        validation_alias=AliasChoices('MONGODB_DB_NAME', 'MONGODB_DB'),
+    )
     neo4j_uri: str = ''
-    neo4j_user: str = 'neo4j'
+    neo4j_username: str = Field(
+        default='neo4j',
+        validation_alias=AliasChoices('NEO4J_USERNAME', 'NEO4J_USER'),
+    )
     neo4j_password: str = ''
 
-    # Pinecone (Optional / Dual Dense Vector Support)
+    @property
+    def mongodb_db(self) -> str:
+        return self.mongodb_db_name
+
+    @property
+    def neo4j_user(self) -> str:
+        return self.neo4j_username
+
+    # Pinecone (Optional backward compatibility)
     pinecone_api_key: str = ''
     pinecone_index_name: str = 'prod-rag-ai-index'
     pinecone_cloud: str = 'aws'
     pinecone_region: str = 'us-east-1'
     pinecone_ready_timeout: int = 180
 
-    # Free Web Search (Advanced Reflection)
+    # External Agents / Web Search / Tracing
     exa_api_key: str = ''
     tavily_api_key: str = ''
+    simula_api_key: str = ''
+    simula_api_url: str = ''
+    langchain_tracing_v2: str = 'false'
+    langchain_api_key: str = ''
 
     # RAG v2/v3 Retrieval & Context Budgeting
     parent_chunk_size: int = 1800

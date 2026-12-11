@@ -69,12 +69,12 @@ def pgvector_search_db(
         with connection() as conn:
             rows = conn.execute(
                 """
-                SELECT chunk_id, parent_id, document_id, title, page_number, section, content,
+                SELECT id, parent_chunk_id, document_id, chunk_type, content, image_url, metadata,
                        1 - (embedding <=> %s::vector) AS score
                 FROM child_chunks
                 WHERE tenant_id = %s
                   AND (project_id = %s OR project_id = 'default')
-                  AND (owner_sub = %s OR allowed_groups && %s::text[])
+                  AND (user_id = %s OR acl_groups && %s::text[])
                   AND embedding IS NOT NULL
                 ORDER BY embedding <=> %s::vector
                 LIMIT %s
@@ -86,15 +86,18 @@ def pgvector_search_db(
 
     results = []
     for r in rows:
+        meta = r.get("metadata") or {}
         results.append({
-            "id": r["chunk_id"],
+            "id": r["id"],
             "score": float(r["score"] or 0.0),
             "metadata": {
-                "parent_id": r["parent_id"],
+                "parent_id": r["parent_chunk_id"],
                 "document_id": r["document_id"],
-                "title": r["title"],
-                "page": r["page_number"],
-                "section": r["section"],
+                "title": meta.get("title", "Document"),
+                "page": meta.get("page_number", 1),
+                "section": meta.get("section", ""),
+                "chunk_type": r.get("chunk_type", "child"),
+                "image_url": r.get("image_url", ""),
                 "text": r["content"],
             },
         })

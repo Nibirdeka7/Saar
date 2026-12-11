@@ -30,10 +30,14 @@ CREATE TABLE IF NOT EXISTS feedback (
  created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE feedback ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default';
+
 CREATE TABLE IF NOT EXISTS audit_events (
  id bigserial PRIMARY KEY, actor text NOT NULL, tenant_id text NOT NULL,
  action text NOT NULL, detail jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default';
 
 CREATE INDEX IF NOT EXISTS audit_tenant_time ON audit_events(tenant_id,created_at DESC);
 
@@ -43,9 +47,11 @@ CREATE TABLE IF NOT EXISTS approvals (
  reviewer text, created_at timestamptz NOT NULL DEFAULT now(), reviewed_at timestamptz
 );
 
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default';
+
 CREATE INDEX IF NOT EXISTS approvals_tenant_idx ON approvals(tenant_id,status);
 
--- Persistent short-term conversation memory (Aurora/Neon, no local database).
+-- Persistent short-term conversation memory (Neon Postgres, no local database).
 CREATE TABLE IF NOT EXISTS chat_messages (
  id bigserial PRIMARY KEY,
  tenant_id text NOT NULL,
@@ -78,23 +84,31 @@ CREATE INDEX IF NOT EXISTS idx_parent_chunks_tenant ON parent_chunks (tenant_id)
 CREATE INDEX IF NOT EXISTS idx_parent_chunks_project ON parent_chunks (tenant_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_parent_chunks_doc ON parent_chunks (document_id);
 
--- pgvector Child Chunks for native Postgres dense vector search
+-- pgvector Child Chunks replacing Pinecone
 CREATE TABLE IF NOT EXISTS child_chunks (
-    chunk_id TEXT PRIMARY KEY,
-    parent_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY,
+    parent_chunk_id TEXT NOT NULL,
     document_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
     project_id TEXT NOT NULL DEFAULT 'default',
-    owner_sub TEXT NOT NULL DEFAULT '',
-    allowed_groups TEXT[] NOT NULL DEFAULT ARRAY['workspace'],
-    title TEXT NOT NULL,
-    page_number INT NOT NULL DEFAULT 1,
-    section TEXT NOT NULL DEFAULT '',
+    acl_groups TEXT[] NOT NULL DEFAULT ARRAY['workspace'],
+    chunk_type TEXT NOT NULL DEFAULT 'child' CHECK(chunk_type IN ('child', 'image_summary', 'pdf_table')),
     content TEXT NOT NULL,
+    image_url TEXT NOT NULL DEFAULT '',
     embedding vector(1024),
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_child_chunks_tenant_proj ON child_chunks (tenant_id, project_id);
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS id TEXT;
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS parent_chunk_id TEXT;
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS acl_groups TEXT[] NOT NULL DEFAULT ARRAY['workspace'];
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS chunk_type TEXT NOT NULL DEFAULT 'child';
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_chunks ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE INDEX IF NOT EXISTS idx_child_chunks_tenant_proj_type ON child_chunks (tenant_id, project_id, chunk_type);
 CREATE INDEX IF NOT EXISTS idx_child_chunks_doc ON child_chunks (document_id);
 CREATE INDEX IF NOT EXISTS idx_child_chunks_embedding ON child_chunks USING hnsw (embedding vector_cosine_ops);

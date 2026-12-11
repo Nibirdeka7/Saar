@@ -6,6 +6,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
+from app.api.documents import router as documents_router
+from app.api.projects import router as projects_router
 from app.auth import (
     principal,
     Principal,
@@ -16,7 +18,6 @@ from app.auth import (
     create_user,
     EMAIL_REGEX,
 )
-from app.aws import presign_upload, save_object
 from app.config import settings
 from app.db import connection, audit
 from app.rag import chat
@@ -24,16 +25,16 @@ from app.guardrails import classify_input
 from app.memory import history, save_turn, list_messages
 from app.mongo import (
     append_chat_message,
-    create_project as mongo_create_project,
-    get_document_artifact,
     list_agent_sessions,
-    list_projects as mongo_list_projects,
     save_agent_session,
 )
 from app.neo4j_db import get_project_visual_graph
-from worker.ingest import process_s3_key
 
 BASE = Path(__file__).resolve().parent
+PUBLIC_DIR = BASE.parent / 'public'
+(PUBLIC_DIR / 'images').mkdir(parents=True, exist_ok=True)
+(PUBLIC_DIR / 'charts').mkdir(parents=True, exist_ok=True)
+
 app = FastAPI(title='SAAR v3 — Agentic Multimodal & Graph RAG', docs_url='/api/docs')
 
 origins = [o.strip() for o in settings().cors_origins.split(',') if o.strip()]
@@ -45,8 +46,13 @@ app.add_middleware(
     allow_headers=['*'],
 )
 
+app.mount('/static/images', StaticFiles(directory=PUBLIC_DIR / 'images'), name='static_images')
+app.mount('/static/charts', StaticFiles(directory=PUBLIC_DIR / 'charts'), name='static_charts')
 app.mount('/static', StaticFiles(directory=BASE / 'static'), name='static')
 templates = Jinja2Templates(directory=BASE / 'templates')
+
+app.include_router(projects_router)
+app.include_router(documents_router)
 
 
 class Upload(BaseModel):
@@ -181,20 +187,6 @@ def logout():
     return {'status': 'ok', 'message': 'Logged out successfully'}
 
 
-@app.get('/api/projects')
-async def get_projects(p: Principal = Depends(principal)):
-    items = await mongo_list_projects(p.tenant)
-    return {'projects': items}
-
-
-@app.post('/api/projects')
-async def create_project_route(body: ProjectCreate, p: Principal = Depends(principal)):
-    proj = await mongo_create_project(p.tenant, body.name, body.description)
-    with connection() as conn:
-        audit(conn, p.subject, p.tenant, 'project_created', {'project_id': proj['project_id'], 'name': proj['name']})
-    return {'project': proj}
-
-
 @app.get('/', response_class=HTMLResponse)
 def home(request: Request):
     return templates.TemplateResponse('index.html', {'request': request, 'region': settings().aws_region,
@@ -213,83 +205,6 @@ def ready():
         return {'status': 'ready'}
     except Exception as exc:
         raise HTTPException(503, 'Database unavailable') from exc
-
-
-@app.post('/api/documents/uploads')
-def create_upload(body: Upload, p: Principal = Depends(principal)):
-    suffix = Path(body.filename).suffix.lower()
-    if suffix not in {'.pdf', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'}:
-        raise HTTPException(400, 'Allowed types: PDF, DOCX, TXT, MD, PNG, JPG, WEBP')
-    doc_id = str(uuid.uuid4())
-    project_id = (body.project_id or p.project_id or 'default').strip()
-    key = f'tenants/{p.tenant}/incoming/{doc_id}/v1{suffix}'
-    file_type = 'image' if suffix in {'.png', '.jpg', '.jpeg', '.webp'} else 'document'
-    with connection() as conn:
-        conn.execute('''INSERT INTO documents(id,tenant_id,project_id,file_type,title,owner_sub,allowed_groups,s3_key,status,current_version)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'pending',1)''',
-                     (doc_id, p.tenant, project_id, file_type, body.filename, p.subject, ["workspace"], key))
-        audit(conn, p.subject, p.tenant,
-              'upload_requested', {'document_id': doc_id, 'project_id': project_id})
-    upload_info = presign_upload(key, doc_id, 'application/octet-stream')
-    return {'document_id': doc_id, 'project_id': project_id, **upload_info}
-
-
-@app.put('/api/documents/local-upload/{document_id}')
-async def local_upload(document_id: uuid.UUID, request: Request, p: Principal = Depends(principal)):
-    """Automatic local disk fallback when S3_BUCKET is empty."""
-    with connection() as conn:
-        row = conn.execute(
-            "SELECT s3_key FROM documents WHERE id=%s AND tenant_id=%s",
-            (document_id, p.tenant),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, 'Document not found')
-    body = await request.body()
-    if len(body) > settings().max_upload_bytes:
-        raise HTTPException(413, 'Upload exceeds max_upload_bytes')
-    save_object(row['s3_key'], body)
-    return {'saved': True, 'document_id': str(document_id)}
-
-
-class CompleteUpload(BaseModel):
-    document_id: uuid.UUID
-
-
-@app.post('/api/documents/complete')
-def complete_upload(body: CompleteUpload, p: Principal = Depends(principal)):
-    with connection() as conn:
-        row = conn.execute("""SELECT s3_key,status FROM documents WHERE id=%s AND tenant_id=%s""",
-                           (body.document_id, p.tenant)).fetchone()
-    if not row:
-        raise HTTPException(404, 'Document not found')
-    if row['status'] == 'ready':
-        return {'status': 'ready'}
-    if row['status'] == 'processing':
-        raise HTTPException(409, 'Already processing')
-    try:
-        process_s3_key(row['s3_key'])
-    except Exception as exc:
-        raise HTTPException(
-            502, 'Ingestion failed. Check server logs and document status.') from exc
-    return {'status': 'ready'}
-
-
-@app.get('/api/documents')
-def documents(project_id: str | None = None, p: Principal = Depends(principal)):
-    proj = (project_id or p.project_id or 'default').strip()
-    with connection() as conn:
-        rows = conn.execute('''SELECT id,title,status,file_type,project_id,current_version,created_at,allowed_groups FROM documents
-            WHERE tenant_id=%s AND (project_id=%s OR project_id='default') AND (allowed_groups && %s::text[] OR owner_sub=%s)
-            ORDER BY created_at DESC LIMIT 100''', (p.tenant, proj, list(p.groups), p.subject)).fetchall()
-    return {'documents': rows}
-
-
-@app.get('/api/documents/{document_id}/artifacts')
-async def document_artifacts(document_id: uuid.UUID, p: Principal = Depends(principal)):
-    art = await get_document_artifact(str(document_id), p.tenant)
-    if not art:
-        raise HTTPException(404, 'Document artifacts not found')
-    return art
 
 
 @app.get('/api/graph')
